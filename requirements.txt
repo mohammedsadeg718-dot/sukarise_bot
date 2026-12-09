@@ -1,0 +1,2 @@
+
+sukarisebot @ git+https://github.com/fluxuscode/sukarise-bot-sdk.git
