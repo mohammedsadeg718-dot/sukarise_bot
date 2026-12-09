@@ -1,7 +1,8 @@
-"""panel.py — پنل وب سبک (فقط کتابخانه‌ی استاندارد، بدون FastAPI)
-آدرس: http://127.0.0.1:8000
-"""
+"""panel.py — پنل وب سبک (فقط کتابخانه‌ی استاندارد، بدون FastAPI)."""
+import base64
+import hmac
 import json
+import os
 import threading
 import time
 import webbrowser
@@ -107,18 +108,31 @@ ACTIONS = {"start": a_start, "stop": a_stop, "config": a_config, "say": a_say,
            "welcome": a_welcome, "role": a_role, "mod": a_mod, "clearlog": a_clearlog}
 
 
+def _auth_credentials():
+    user = os.environ.get("PANEL_USER", "").strip()
+    pw = os.environ.get("PANEL_PASS", "").strip()
+    return user, pw
+
+
+def _is_render():
+    return bool(os.environ.get("RENDER") or os.environ.get("RENDER_SERVICE_ID"))
+
+
 # ------------------------------------------------------------- سرور
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def _send(self, code, body, ctype):
+    def _send(self, code, body, ctype, extra_headers=None):
         if isinstance(body, str):
             body = body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -126,12 +140,49 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
 
     def _host_ok(self):
-        return (self.headers.get("Host") or "").split(":")[0] in ("127.0.0.1", "localhost")
+        host = (self.headers.get("Host") or "").split(":")[0].lower()
+        if not host:
+            return False
+        if host in ("127.0.0.1", "localhost"):
+            return True
+        if _is_render() and host.endswith(".onrender.com"):
+            return True
+        # اگر روی سرور دیگری اجرا شد و RENDER ست نبود، Host معتبر را بپذیر
+        return _is_render() is False and self.server.server_address[0] == "0.0.0.0"
+
+    def _auth_ok(self):
+        user, pw = _auth_credentials()
+        if not user or not pw:
+            # در محیط ابری/Render بدون رمز عبور اجازه ورود نده
+            return not _is_render()
+        auth = self.headers.get("Authorization") or ""
+        if not auth.startswith("Basic "):
+            return False
+        try:
+            raw = base64.b64decode(auth.split(" ", 1)[1].strip()).decode("utf-8")
+            u, p = raw.split(":", 1)
+        except Exception:
+            return False
+        return hmac.compare_digest(u, user) and hmac.compare_digest(p, pw)
+
+    def _require_auth(self):
+        if self._auth_ok():
+            return True
+        user, pw = _auth_credentials()
+        if _is_render() and (not user or not pw):
+            self._send(503, "PANEL_USER و PANEL_PASS در متغیرهای محیطی Render تنظیم نشده‌اند.",
+                       "text/plain; charset=utf-8")
+            return False
+        self._send(401, "احراز هویت لازم است.", "text/plain; charset=utf-8",
+                   {"WWW-Authenticate": 'Basic realm="SukaRise Panel"'})
+        return False
 
     def do_GET(self):
         try:
             if not self._host_ok():
                 return self._json({"msg": "forbidden"}, 403)
+            if not self._require_auth():
+                return
             path = self.path.split("?")[0]
             if path in ("/", "/index.html"):
                 self._send(200, PAGE, "text/html; charset=utf-8")
@@ -148,9 +199,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            # هدر سفارشی جلوی فرم‌های سایت‌های دیگر را می‌گیرد
             if not self._host_ok() or self.headers.get("X-Panel") != "1":
                 return self._json({"msg": "forbidden"}, 403)
+            if not self._require_auth():
+                return
             n = min(int(self.headers.get("Content-Length") or 0), 100_000)
             body = json.loads(self.rfile.read(n) or b"{}")
             fn = ACTIONS.get(self.path.split("?")[0].replace("/api/", "", 1))
@@ -173,7 +225,7 @@ class Server(ThreadingHTTPServer):
 def _autostart():
     cfg = C.read_json(C.CONFIG)
     if not cfg["token"]:
-        C.log("توکن ثبت نشده؛ از پنل توکن رو وارد کن.")
+        C.log("توکن ثبت نشده؛ از پنل یا متغیر BOT_TOKEN توکن رو وارد کن.")
         return
     r = get_runner()
     if r:
@@ -181,21 +233,25 @@ def _autostart():
 
 
 def main(autostart=True):
-    port = int(C.read_json(C.CONFIG).get("port", 8000))
+    port = C._env_port() if os.environ.get("PORT", "").strip().isdigit() else int(
+        C.read_json(C.CONFIG).get("port", 8000)
+    )
+    host = "0.0.0.0" if _is_render() or os.environ.get("BIND_ALL") == "1" else "127.0.0.1"
     try:
-        srv = Server(("127.0.0.1", port), Handler)
+        srv = Server((host, port), Handler)
     except OSError as e:
         print("پورت %d آزاد نیست (%s). احتمالاً نسخه‌ی قبلی هنوز بازه؛ "
               "کامل ببندش یا port رو توی config.json عوض کن." % (port, e))
         return
-    url = "http://127.0.0.1:%d" % port
-    C.log("پنل روی %s بالا اومد" % url)
+    url = "http://%s:%d" % ("127.0.0.1" if host == "0.0.0.0" else host, port)
+    C.log("پنل روی %s:%d بالا اومد" % (host, port))
     if autostart:
         threading.Thread(target=_autostart, daemon=True).start()
-    try:
-        webbrowser.open(url)
-    except Exception:
-        pass
+    if host == "127.0.0.1":
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -288,3 +344,4 @@ refresh();setInterval(refresh,2000);
 
 if __name__ == "__main__":
     main()
+    
