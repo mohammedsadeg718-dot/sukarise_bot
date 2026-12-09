@@ -15,13 +15,21 @@ PANEL_COMMANDS = "panel_commands.json"
 STATUS = "bot_status.json"
 LOG = "bot.log"
 
+
+def _env_port():
+    raw = os.environ.get("PORT", "").strip()
+    if raw.isdigit():
+        return int(raw)
+    return 8000
+
+
 DEFAULTS = {
     CONFIG: {
-        "token": "",
-        "room_id": "room-19f7086ff965008e",
-        "owner": "Tachim",
-        "url": "",
-        "port": 8000,
+        "token": os.environ.get("BOT_TOKEN", "").strip(),
+        "room_id": os.environ.get("ROOM_ID", "room-19f7086ff965008e").strip(),
+        "owner": os.environ.get("OWNER_NAME", "Tachim").strip().lstrip("@"),
+        "url": os.environ.get("BOT_URL", "").strip(),
+        "port": _env_port(),
     },
     BOT_DATA: {
         "welcome": {"on": True, "text": "سلام {user}! خوش اومدی 🌹"},
@@ -88,9 +96,17 @@ def read_json(name):
     default = DEFAULTS[name]
     try:
         with open(p(name), encoding="utf-8") as f:
-            return _fill(json.load(f), default)
+            data = _fill(json.load(f), default)
     except (OSError, ValueError):
-        return copy.deepcopy(default)
+        data = copy.deepcopy(default)
+
+    if name == CONFIG:
+        # اگر در فایل خالی بود ولی در متغیر محیطی ست شده بود، از محیط بخوان
+        if not data.get("token") and os.environ.get("BOT_TOKEN", "").strip():
+            data["token"] = os.environ["BOT_TOKEN"].strip()
+        if os.environ.get("PORT", "").strip().isdigit():
+            data["port"] = int(os.environ["PORT"].strip())
+    return data
 
 
 def _write(name, data):
@@ -220,3 +236,4 @@ def drop(section, key):
         d[section].pop(key, None)
 
     update_json(BOT_DATA, f)
+    
