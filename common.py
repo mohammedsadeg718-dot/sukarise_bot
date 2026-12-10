@@ -16,21 +16,30 @@ STATUS = "bot_status.json"
 LOG = "bot.log"
 
 
+def _env(name, default=""):
+    return os.environ.get(name, default).strip()
+
+
 def _env_port():
-    raw = os.environ.get("PORT", "").strip()
+    raw = _env("PORT")
     if raw.isdigit():
         return int(raw)
     return 8000
 
 
-DEFAULTS = {
-    CONFIG: {
-        "token": os.environ.get("BOT_TOKEN", "").strip(),
-        "room_id": os.environ.get("ROOM_ID", "room-19f7086ff965008e").strip(),
-        "owner": os.environ.get("OWNER_NAME", "Tachim").strip().lstrip("@"),
-        "url": os.environ.get("BOT_URL", "").strip(),
+def _env_config():
+    """مقادیر تنظیمات از متغیرهای محیطی (روی Render دیسک موقتیه، پس این‌ها منبع اصلی‌اند)."""
+    return {
+        "token": _env("BOT_TOKEN"),
+        "room_id": _env("ROOM_ID"),
+        "owner": _env("OWNER_NAME", "Tachim").lstrip("@"),
+        "url": _env("BOT_URL"),
         "port": _env_port(),
-    },
+    }
+
+
+DEFAULTS = {
+    CONFIG: _env_config(),
     BOT_DATA: {
         "welcome": {"on": True, "text": "سلام {user}! خوش اومدی 🌹"},
         "bye": {"on": True, "text": "خداحافظ {user}! 👋"},
@@ -101,11 +110,14 @@ def read_json(name):
         data = copy.deepcopy(default)
 
     if name == CONFIG:
-        # اگر در فایل خالی بود ولی در متغیر محیطی ست شده بود، از محیط بخوان
-        if not data.get("token") and os.environ.get("BOT_TOKEN", "").strip():
-            data["token"] = os.environ["BOT_TOKEN"].strip()
-        if os.environ.get("PORT", "").strip().isdigit():
-            data["port"] = int(os.environ["PORT"].strip())
+        # مقدار خالی در فایل => از متغیر محیطی پر کن (هر بار تازه خوانده می‌شود)
+        env = _env_config()
+        for k in ("token", "room_id", "owner", "url"):
+            if not str(data.get(k, "")).strip() and env[k]:
+                data[k] = env[k]
+        # روی Render پورت را خود پلتفرم تعیین می‌کند
+        if _env("PORT").isdigit():
+            data["port"] = int(_env("PORT"))
     return data
 
 
@@ -236,4 +248,3 @@ def drop(section, key):
         d[section].pop(key, None)
 
     update_json(BOT_DATA, f)
-    
